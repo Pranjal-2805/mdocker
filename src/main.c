@@ -8,6 +8,9 @@
 #include <sys/wait.h>
 #include <sched.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <limits.h>
 #include <errno.h>
 #include <string.h>
 
@@ -32,12 +35,76 @@ static int wait_for_child(pid_t pid)
     return EXIT_FAILURE;
 }
 
+static int setup_rootfs(const char *rootfs)
+{
+    // Make rootfs a mount point
+    if (mount(rootfs, rootfs, NULL, MS_BIND | MS_REC, NULL) < 0) {
+        perror("mount rootfs");
+        return -1;
+    }
+
+    // Enter the new root filesystem
+    if (chdir(rootfs) < 0) {
+        perror("chdir rootfs");
+        return -1;
+    }
+
+    // Replace the current root with rootfs
+    if (syscall(SYS_pivot_root, ".", "oldroot") < 0) {
+        perror("pivot_root");
+        return -1;
+    }
+
+    // Move into the new root
+    if (chdir("/") < 0) {
+        perror("chdir /");
+        return -1;
+    }
+
+    // Detach the old root filesystem
+    if (umount2("/oldroot", MNT_DETACH) < 0) {
+        perror("umount oldroot");
+        return -1;
+    }
+
+    // Remove the old-root mountpoint
+    if (rmdir("/oldroot") < 0) {
+        perror("rmdir oldroot");
+        return -1;
+    }
+
+    // Mount procfs inside the new root
+    if (mount("proc", "/proc", "proc",
+              MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) < 0) {
+        perror("mount /proc");
+        return -1;
+    }
+
+    return 0;
+}
+
 int main(int argc, char *argv[])
 {
+    char rootfs[PATH_MAX];
+    char project_dir[PATH_MAX];
+
     if (argc < 3 || strcmp(argv[1], "run") != 0) {
         fprintf(stderr,
                 "Usage: %s run <command> [arguments...]\n",
                 argv[0]);
+        return EXIT_FAILURE;
+    }
+
+    // Find the project directory
+    if (getcwd(project_dir, sizeof(project_dir)) == NULL) {
+        perror("getcwd");
+        return EXIT_FAILURE;
+    }
+
+    // Construct the rootfs path
+    if (snprintf(rootfs, sizeof(rootfs), "%s/rootfs",
+                 project_dir) >= (int)sizeof(rootfs)) {
+        fprintf(stderr, "rootfs path is too long\n");
         return EXIT_FAILURE;
     }
 
@@ -79,10 +146,8 @@ int main(int argc, char *argv[])
 
         if (container_pid == 0) {
 
-            // Mount procfs inside the new mount namespace
-            if (mount("proc", "/proc", "proc",
-                      MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) < 0) {
-                perror("mount /proc");
+            // Prepare and enter the new root filesystem
+            if (setup_rootfs(rootfs) < 0) {
                 _exit(EXIT_FAILURE);
             }
 
@@ -100,4 +165,3 @@ int main(int argc, char *argv[])
     // Original parent waits for the container
     return wait_for_child(pid);
 }
-
