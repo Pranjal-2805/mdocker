@@ -1,0 +1,16 @@
+# Compiled files
+/build/
+*.o
+*.out
+
+# Generated BusyBox binary
+/rootfs/bin/busybox
+
+# Temporary files
+*.log
+*.tmp
+*~
+
+# Editor files
+.vscode/
+.idea/
